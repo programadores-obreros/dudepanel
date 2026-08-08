@@ -52,10 +52,15 @@ const activo = (prefijo: string) =>
  * va en el pulgar; no dos listas que se desincronizan al primer cambio.
  */
 const NAV = [
-  { href: '/', texto: 'Panel', icono: 'panel', pulgar: true,
-    grupo: 'Vigilar', pista: 'El estado de ahora, de un vistazo.' },
-  { href: '/mapas', texto: 'Mapas', icono: 'mapa', pulgar: true,
-    grupo: 'Vigilar', pista: 'La red dibujada, como la ve The Dude.' },
+  // 🔴 El primero es el MAPA, no el tablero. Ver el comentario de
+  //    `pages/index.astro`: la primera pregunta de una guardia es «¿dónde?»,
+  //    y un número sin lugar no se puede accionar.
+  { href: '/', texto: 'Mapa', icono: 'mapa', pulgar: true,
+    grupo: 'Vigilar', pista: 'La red entera dibujada. Cada nodo, un mapa adentro.' },
+  { href: '/panel', texto: 'Panel', icono: 'panel', pulgar: true,
+    grupo: 'Vigilar', pista: 'El estado de ahora, en números.' },
+  { href: '/mapas', texto: 'Mapas', icono: 'mapa', pulgar: false,
+    grupo: 'Vigilar', pista: 'El listado de los 40 mapas.' },
   { href: '/dispositivos', texto: 'Equipos', icono: 'equipo', pulgar: true,
     grupo: 'Vigilar', pista: 'Todos los equipos, con su ficha.' },
 
@@ -138,7 +143,7 @@ if (EN_PULGAR.length > 5) {
       class="border-borde bg-panel sticky top-0 hidden h-dvh flex-col border-r lg:flex"
       aria-label="Navegación principal"
     >
-      <a href="/" class="flex h-14 shrink-0 items-center gap-2.5 px-4 no-underline" aria-label="Ir al panel">
+      <a href="/" class="flex h-14 shrink-0 items-center gap-2.5 px-4 no-underline" aria-label="Ir al mapa de la red">
         <span
           class="bg-acento grid size-8 shrink-0 place-items-center rounded-lg font-mono text-sm font-bold text-white"
           aria-hidden="true">T</span
@@ -191,7 +196,29 @@ if (EN_PULGAR.length > 5) {
       </nav>
     </aside>
 
-    <div class="flex min-h-dvh min-w-0 flex-col">
+    {/* 🔴 `min-h-dvh` para las páginas normales, `h-dvh` para las de mapa.
+        La diferencia es un mínimo contra un máximo, y decide si la página
+        scrollea.
+
+        Con `min-h-dvh` nada acota la altura: el lienzo del mapa empuja el
+        contenedor más allá de la pantalla y aparece el scroll de la página.
+        Medido el 08/08/2026: ventana de 999 px, visor de 1.064.
+
+        En un escritorio molesta. **En un teléfono rompe la interacción**: el
+        gesto de arrastrar el mapa y el de scrollear la página son el mismo
+        movimiento del dedo, y gana la página. El mapa se vuelve inmanejable.
+
+        Con `h-dvh` + `overflow-hidden`, el visor —que ya es `flex-1 min-h-0`—
+        se encoge hasta entrar, y el único que se mueve es el mapa.
+
+        La barra inferior del pulgar es `fixed`, así que no cuenta para esta
+        altura; el espacio se lo reserva `main` con su `pb-20`. */}
+    <div
+      class:list={[
+        'flex min-w-0 flex-col',
+        ancho === 'completo' ? 'h-dvh overflow-hidden' : 'min-h-dvh',
+      ]}
+    >
     <a
       href="#contenido"
       class="bg-acento sr-only rounded-md px-3 py-2 text-white focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50"
@@ -203,7 +230,7 @@ if (EN_PULGAR.length > 5) {
       <div class="mx-auto flex h-14 max-w-[1600px] items-center gap-3 px-3 sm:px-5">
         {/* En escritorio el logo vive en la barra lateral: acá se oculta para
             no decir dos veces lo mismo en la misma pantalla. */}
-        <a href="/" class="flex shrink-0 items-center gap-2 no-underline lg:hidden" aria-label="Ir al panel">
+        <a href="/" class="flex shrink-0 items-center gap-2 no-underline lg:hidden" aria-label="Ir al mapa de la red">
           <span
             class="bg-acento grid size-7 place-items-center rounded-md font-mono text-sm font-bold text-white"
             aria-hidden="true">T</span

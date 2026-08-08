@@ -1,376 +1,196 @@
 ---
-import Base from '@/layouts/Base.astro';
-import Kpi from '@/components/Kpi.astro';
-import Pildora from '@/components/Pildora.astro';
-import EstadoSync from '@/components/EstadoSync.astro';
-import ListaCaidas from '@/components/ListaCaidas.astro';
-import {
-  caidasRecientes,
-  listarDispositivos,
-  listarMapas,
-  resumenRed,
-  ultimaSincronizacion,
-} from '@/lib/consultas';
-import Antiguedad from '@/components/Antiguedad.astro';
-import { numero, porcentaje } from '@/lib/formato';
-import { accionables, ANTIGUEDADES, DIAS_RECIENTE } from '@/lib/antiguedad';
-import { reportarError } from '@/lib/errores';
-
 /**
- * Lo primero que mira alguien a las 3 de la mañana.
+ * La portada: el mapa de la red, a pantalla completa.
  *
- * Orden deliberado: primero si los datos sirven, después **qué mirar**, después
- * qué está roto, y sólo al final cuánto hay en total.
+ * 🔴 ACÁ VIVÍA EL TABLERO —ahora en `/panel`— y el cambio no es cosmético.
  *
- * 🔴 «Qué mirar» es nuevo y es el corazón de esta versión del tablero.
+ *    El tablero contestaba «¿cuántos equipos hay caídos?». Está bien, pero no
+ *    es la primera pregunta de alguien que abre esto en el celular a las tres
+ *    de la mañana. La primera es **«¿dónde?»** — y un número sin lugar no se
+ *    puede accionar.
  *
- *    Antes lo primero que se veía era «267 CAÍDOS» en rojo, enorme. Medido
- *    sobre la base real, 121 de esos 267 llevan más de un año caídos: no son
- *    caídas, son equipos dados de baja que nadie sacó del monitoreo. Un número
- *    que arranca en 267 y del que casi la mitad no significa nada **entrena al
- *    operador a no mirarlo**, y el día que se caiga un troncal va a estar
- *    mezclado ahí adentro.
+ *    El mapa TelWiNet es el mapa de mapas: cada nodo es un barrio, una torre o
+ *    un cliente grande, con su recuento de caídos encima. Diez caídos sueltos
+ *    son diez renglones; diez caídos **todos colgando de Ponte** son un
+ *    diagnóstico. Eso sólo se ve dibujado.
  *
- *    Los 267 siguen estando, y con el mismo tamaño de letra que antes: el panel
- *    no puede contradecir a The Dude. Lo que se agrega arriba es la partición
- *    que permite leerlos. Ver `antiguedad.ts`.
+ * ── Mobile first, y qué significa acá ───────────────────────────────────────
+ *
+ * No es «que entre en la pantalla». Es que en un teléfono:
+ *
+ *  · el mapa ocupe **todo** el alto disponible y la página NO scrollee — si
+ *    scrollea, el gesto de arrastrar el mapa se pelea con el de la página y
+ *    gana la página;
+ *  · el resumen sea **una línea**, no cuatro tarjetas que empujen el mapa
+ *    fuera de la vista;
+ *  · los controles de zoom queden donde llega el pulgar, no arriba a la
+ *    derecha, que en un teléfono grande es el rincón inalcanzable.
+ *
+ * ── El mapa NO está clavado en el código ────────────────────────────────────
+ *
+ * Sale de `PANEL_MAPA_INICIO`. En otra instalación el mapa raíz se llama
+ * distinto y tiene otro id, y una portada que sólo funciona en una máquina no
+ * es una portada: es una casualidad.
+ *
+ * Si la variable no está, o apunta a un mapa que no existe, **se cae con
+ * gracia al listado de mapas** en vez de mostrar un error. Una portada rota es
+ * lo peor que puede pasarle a un panel: es lo primero que ve todo el mundo.
  */
+import Base from '@/layouts/Base.astro';
+import VisorMapa from '@/components/VisorMapa.astro';
+import Icono from '@/components/Icono.astro';
+import {
+  alcanceHistoria,
+  caidasEnCurso,
+  enlacesFueraDelMapa,
+  lienzoMapa,
+  obtenerMapa,
+  resumenSubmapas,
+  traficoDeMapa,
+  type EnlacesFuera,
+  type ResumenSubmapa,
+  type TraficoEnlace,
+} from '@/lib/consultas';
+import { numero } from '@/lib/formato';
+import { entero } from '@/lib/entorno';
+import { clasificar } from '@/lib/vida';
+import { resolverVentana } from '@/lib/ventanas';
+import { reportarError } from '@/lib/errores';
+import { quien } from '@/lib/roles';
 
+/** El mapa que se muestra al entrar. `0` = ninguno, y entonces se va a /mapas. */
+const MAPA_INICIO = entero('PANEL_MAPA_INICIO', 0);
+
+if (!MAPA_INICIO) return Astro.redirect('/mapas', 302);
+
+const p = Astro.url.searchParams;
+const ventana = resolverVentana(p.get('desde'));
+
+const CAPAS = [
+  { valor: 'activos', texto: 'En servicio' },
+  { valor: 'dudosos', texto: '+ dudosos' },
+  { valor: 'todo', texto: 'Todo' },
+] as const;
+type Capa = (typeof CAPAS)[number]['valor'];
+const capa: Capa = (CAPAS.find((c) => c.valor === p.get('capa'))?.valor as Capa) ?? 'activos';
+
+let mapa = null;
+let elementos: Awaited<ReturnType<typeof lienzoMapa>> = [];
+let submapas = new Map<number, ResumenSubmapa>();
+let fuera: EnlacesFuera | undefined;
+let trafico = new Map<number, TraficoEnlace>();
+let alcance = 0;
+let ocultos = 0;
+let caidos = 0;
 let error: string | null = null;
-let resumen = null;
-let caidas: Awaited<ReturnType<typeof caidasRecientes>> = [];
-let mapas: Awaited<ReturnType<typeof listarMapas>> = [];
-let peores: Awaited<ReturnType<typeof listarDispositivos>> | null = null;
-let sync = null;
 
 try {
-  [sync, resumen, caidas, mapas, peores] = await Promise.all([
-    ultimaSincronizacion(),
-    resumenRed(),
-    caidasRecientes(10),
-    listarMapas(),
-    // 🔴 Por antigüedad y no por nombre. La lista se llamaba «Equipos caídos
-    //    ahora» y venía ordenada alfabéticamente: las diez primeras filas eran
-    //    diez direcciones IP que empiezan con 10.227, todas caídas desde hace
-    //    años. O sea que el bloque que dice «ahora» mostraba lo más viejo que
-    //    hay. Ordenado por lo último que cambió, dice lo que promete.
-    listarDispositivos({ estado: 3, orden: 'antiguedad', porPagina: 10 }),
-  ]);
+  mapa = await obtenerMapa(MAPA_INICIO);
+  if (mapa) {
+    const [els, subs, fue, tra, alc, curso] = await Promise.all([
+      lienzoMapa(MAPA_INICIO),
+      resumenSubmapas(MAPA_INICIO),
+      enlacesFueraDelMapa(MAPA_INICIO),
+      traficoDeMapa(MAPA_INICIO),
+      alcanceHistoria(),
+      caidasEnCurso({ soloActivos: true, limite: 1 }),
+    ]);
+    elementos = els;
+    submapas = subs;
+    fuera = fue;
+    trafico = tra;
+    alcance = alc;
+    caidos = curso.total;
+
+    const visible = (e: (typeof elementos)[number]) => {
+      if (capa === 'todo' || e.device_id == null) return true;
+      const { vida } = clasificar(
+        {
+          dias_sin_senal: e.dias_sin_senal ?? null,
+          arriba_ahora: e.arriba_ahora ?? false,
+          estado_manual: e.estado_manual ?? null,
+        },
+        alcance,
+      );
+      return vida === 'activo' || (capa === 'dudosos' && vida === 'dudoso');
+    };
+    const antes = elementos.length;
+    elementos = elementos.filter(visible);
+    ocultos = antes - elementos.length;
+  }
 } catch (e) {
   error = reportarError('index', e);
 }
 
-const mapasRotos = mapas.filter((m) => m.caidos > 0 || m.parcial > 0).slice(0, 8);
-const eq = resumen?.equipos;
-const edad = resumen?.caidos_por_antiguedad;
-const edadSD = resumen?.desconocidos_por_antiguedad;
+/* 🔴 Si el mapa configurado no existe, al listado. No un 404 y no un error:
+   la portada es lo primero que ve todo el mundo, y tiene que llevar a algún
+   lado siempre. */
+if (!mapa && !error) return Astro.redirect('/mapas', 302);
 
-/** Los que de verdad piden algo: todo lo caído que no es residuo. */
-const paraMirar = edad ? accionables(edad) : 0;
-const residuo = edad?.residuo ?? 0;
-
-const TILES = [
-  { a: ANTIGUEDADES[0]!, n: edad?.reciente ?? 0, clave: 'eq-caidos-reciente' },
-  { a: ANTIGUEDADES[1]!, n: edad?.arrastre ?? 0, clave: 'eq-caidos-arrastre' },
-  { a: ANTIGUEDADES[2]!, n: edad?.residuo ?? 0, clave: 'eq-caidos-residuo' },
-] as const;
+const yo = quien(Astro.request);
+const movidos = elementos.filter((e) => e.movido).length;
 ---
 
-<Base
-  titulo="Panel"
-  encabezado="Estado de la red"
-  descripcion={
-    resumen
-      ? `${numero(paraMirar)} equipos caídos que piden atención · ${numero(residuo)} son residuo de más de un año`
-      : 'el ISP — monitoreo en vivo'
-  }
->
-  <div slot="acciones" class="flex gap-2">
-    <a
-      href="/dispositivos?estado=3"
-      class="border-caido/50 bg-caido-bg text-caido-txt hover:border-caido rounded-lg border px-3 py-1.5 text-xs font-semibold no-underline"
-    >
-      Ver equipos caídos
-    </a>
-  </div>
-
+<Base titulo={mapa?.nombre ?? 'Mapa'} ancho="completo">
   {
     error ? (
-      <div class="border-caido bg-caido-bg text-caido-txt rounded-xl border-2 p-4">
-        <p class="font-bold">No se pudo leer el estado de la red</p>
-        <p class="mt-1 font-mono text-xs break-all">{error}</p>
+      <div class="p-4">
+        <p class="tarjeta text-caido-txt p-4 text-sm">{error}</p>
+        <p class="mt-3 text-sm">
+          <a href="/mapas" class="enlace">
+            Ir al listado de mapas
+          </a>
+        </p>
       </div>
     ) : (
-      <div class="flex flex-col gap-4">
-        {/* 1 · ¿Los datos sirven? Antes que cualquier número. */}
-        <EstadoSync sync={sync} variante="aviso" />
+      /* `min-h-0` en toda la cadena: sin eso un hijo `flex-1` no se puede
+         encoger por debajo de su contenido y el mapa desborda la pantalla,
+         que es justo lo que hace scrollear la página en el celular. */
+      <div class="flex min-h-0 w-full flex-1 flex-col">
+        {/* ── La barra: UNA línea, no cuatro tarjetas ──────────────────────
+            En un teléfono, cada fila que se pone acá arriba es una fila que
+            el mapa pierde. El resumen entero cabe en una oración. */}
+        <div class="border-borde flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-2 sm:px-5">
+          <h1 class="text-base font-semibold sm:text-lg">{mapa!.nombre}</h1>
 
-        {/* 2 · QUÉ MIRAR. La partición que The Dude no da. ─────────────────
-            Sale sólo si hay algo caído: en una red sana esta sección no tiene
-            nada que decir y desaparece en vez de ocupar la primera pantalla
-            con tres ceros. */}
-        {
-          eq && eq.caidos > 0 && edad && (
-            <section class="tarjeta overflow-hidden" aria-labelledby="t-triage">
-              <header class="border-borde flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b px-3 py-2">
-                <h2 id="t-triage" class="text-sm font-semibold">
-                  Qué mirar ahora
-                </h2>
-                <p class="text-tenue text-2xs">
-                  de los <span class="cifra">{numero(eq.caidos)}</span> equipos caídos, por hace
-                  cuánto que lo están
-                </p>
-              </header>
+          {caidos > 0 ? (
+            <a
+              href="/caidas"
+              class="bg-caido-bg text-caido-txt inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold no-underline"
+            >
+              <Icono nombre="caida" tam={13} />
+              {numero(caidos)} caído{caidos === 1 ? '' : 's'} ahora
+            </a>
+          ) : (
+            <span class="text-up-txt bg-up-bg rounded-full px-2.5 py-1 text-xs font-semibold">
+              todo en servicio
+            </span>
+          )}
 
-              <div class="divide-borde grid grid-cols-3 divide-x">
-                {TILES.map((t) => (
-                  <a
-                    href={`/dispositivos?estado=3&edad=${t.a.clave}`}
-                    class="hover:bg-panel-2 flex flex-col gap-0.5 px-3 py-2.5 no-underline"
-                    title={t.a.explica}
-                  >
-                    <span class="text-tenue text-2xs flex items-center gap-1.5 font-semibold tracking-wide uppercase">
-                      <span class="rampa" data-antiguedad={t.a.clave} aria-hidden="true" />
-                      {t.a.etiqueta}
-                    </span>
-                    <span
-                      class:list={[
-                        'cifra text-2xl leading-none font-bold tabular-nums sm:text-3xl',
-                        t.a.clave === 'reciente' && 'text-caido-txt',
-                        t.a.clave === 'residuo' && 'text-tenue',
-                      ]}
-                      data-vivo={t.clave}
-                    >
-                      {numero(t.n)}
-                    </span>
-                    <span class="text-tenue text-2xs">
-                      {t.a.clave === 'reciente'
-                        ? `cambiaron hace menos de ${DIAS_RECIENTE} días`
-                        : t.a.clave === 'arrastre'
-                          ? `entre ${DIAS_RECIENTE} días y un año`
-                          : 'más de un año igual'}
-                    </span>
-                  </a>
-                ))}
-              </div>
+          <span class="text-tenue text-2xs hidden sm:inline">
+            {numero(elementos.filter((e) => e.kind !== 'link').length)} nodos
+          </span>
 
-              {/* 🔴 El párrafo que explica por qué esto está acá. No es relleno:
-                  sin él, tres números por antigüedad son una curiosidad. Con
-                  él, son el argumento para dar de baja 121 equipos. */}
-              {residuo > 0 && (
-                <p class="border-borde bg-panel-2/60 text-tenue flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t px-3 py-2 text-xs">
-                  <span>
-                    <strong class="text-tinta font-semibold">
-                      {numero(residuo)} de {numero(eq.caidos)}
-                    </strong>{' '}
-                    llevan más de un año caídos. Casi seguro son bajas que nadie sacó del
-                    monitoreo — y mientras sigan ahí, el tablero enseña a ignorar el rojo.
-                  </span>
-                  <a
-                    href="/dispositivos?estado=3&edad=residuo&orden=antiguedad&dir=desc"
-                    class="text-acento-txt ml-auto font-semibold whitespace-nowrap no-underline hover:underline"
-                  >
-                    Revisarlos →
-                  </a>
-                </p>
-              )}
-
-              {/* Lo mismo con «sin datos», que es donde vive el más viejo de
-                  todos: hay uno que no reporta desde 2012. */}
-              {edadSD && edadSD.residuo > 0 && (
-                <p class="border-borde/70 text-tenue border-t px-3 py-1.5 text-2xs">
-                  Y otros <strong class="font-semibold">{numero(edadSD.residuo)}</strong> están en
-                  «sin datos» hace más de un año.{' '}
-                  <a
-                    href="/dispositivos?estado=0&edad=residuo&orden=antiguedad&dir=desc"
-                    class="text-acento-txt font-semibold no-underline hover:underline"
-                  >
-                    Verlos
-                  </a>
-                </p>
-              )}
-            </section>
-          )
-        }
-
-        {/* 3 · Los cuatro estados, tal cual los cuenta The Dude. ────────────
-            🔴 Estos NO se tocan ni se recalculan con la antigüedad. Si el panel
-               dijera «146 caídos» porque descontó los residuos, estaría
-               contradiciendo a la herramienta que sigue siendo la fuente de
-               verdad, y dos números distintos para lo mismo en dos pantallas
-               es peor que un número incómodo. */}
-        <section aria-labelledby="t-equipos">
-          <h2 id="t-equipos" class="text-tenue mb-2 text-2xs font-semibold tracking-wide uppercase">
-            Equipos · {numero(eq?.total ?? 0)} en total
-          </h2>
-          <div class="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
-            <Kpi entra={0}
-              titulo="Caídos"
-              valor={eq?.caidos ?? 0}
-              total={eq?.total}
-              tono="caido"
-              glifo="✕"
-              clave="eq-caidos"
-              href="/dispositivos?estado=3"
-            />
-            <Kpi entra={1}
-              titulo="Caída parcial"
-              valor={eq?.parcial ?? 0}
-              total={eq?.total}
-              tono="parcial"
-              glifo="!"
-              clave="eq-parcial"
-              href="/dispositivos?estado=2"
-            />
-            <Kpi entra={2}
-              titulo="Sin datos"
-              valor={eq?.desconocidos ?? 0}
-              total={eq?.total}
-              tono="desconocido"
-              glifo="?"
-              clave="eq-desc"
-              href="/dispositivos?estado=0"
-            />
-            <Kpi entra={3}
-              titulo="Arriba"
-              valor={eq?.arriba ?? 0}
-              total={eq?.total}
-              tono="up"
-              glifo="✓"
-              clave="eq-arriba"
-              href="/dispositivos?estado=1"
-            />
-          </div>
-        </section>
-
-        {/* 4 · Lo que está pasando. Dos columnas en escritorio, apiladas en
-            celular con las caídas arriba: es lo urgente. */}
-        <div class="grid gap-4 lg:grid-cols-2">
-          <section class="tarjeta flex flex-col overflow-hidden" aria-labelledby="t-caidas">
-            <header class="border-borde flex items-center justify-between gap-2 border-b px-3 py-2">
-              <h2 id="t-caidas" class="text-sm font-semibold">Caídas recientes</h2>
-              <span class="text-tenue text-2xs cifra">
-                <span data-vivo="caidas-abiertas">{numero(resumen?.caidas_abiertas ?? 0)}</span>{' '}
-                abiertas ·{' '}
-                <span data-vivo="caidas-24h">{numero(resumen?.caidas_24h ?? 0)}</span> en 24 h
-              </span>
-            </header>
-            {/* El id lo usa el refresco en vivo para reemplazar sólo esto. */}
-            <div id="lista-caidas" class="min-h-[6rem]">
-              <ListaCaidas caidas={caidas} vacio="Ninguna caída en el histórico. Buena noticia." />
-            </div>
-          </section>
-
-          <section class="tarjeta flex flex-col overflow-hidden" aria-labelledby="t-mapas">
-            <header class="border-borde flex items-center justify-between gap-2 border-b px-3 py-2">
-              <h2 id="t-mapas" class="text-sm font-semibold">Mapas con problemas</h2>
-              <a href="/mapas" class="text-acento-txt text-2xs font-semibold no-underline hover:underline">
-                Ver los {numero(mapas.length)}
-              </a>
-            </header>
-
-            {mapasRotos.length === 0 ? (
-              <p class="text-tenue px-3 py-6 text-center text-xs">
-                Ningún mapa con equipos caídos.
-              </p>
-            ) : (
-              <ul class="divide-borde divide-y">
-                {mapasRotos.map((m) => (
-                  <li>
-                    <a
-                      href={`/mapas/${m.id}`}
-                      class="hover:bg-panel-2 flex items-center gap-3 px-3 py-2 no-underline"
-                    >
-                      <span class="min-w-0 flex-1 truncate text-sm font-medium">{m.nombre}</span>
-                      <span class="flex shrink-0 items-center gap-1.5">
-                        {m.caidos > 0 && (
-                          <span class="pildora pildora-caido">
-                            <span class="glifo" aria-hidden="true">✕</span>
-                            <span>{m.caidos}</span>
-                            <span class="sr-only">caídos</span>
-                          </span>
-                        )}
-                        {m.parcial > 0 && (
-                          <span class="pildora pildora-parcial">
-                            <span class="glifo" aria-hidden="true">!</span>
-                            <span>{m.parcial}</span>
-                            <span class="sr-only">en caída parcial</span>
-                          </span>
-                        )}
-                        <span class="text-tenue text-2xs cifra w-14 text-right">
-                          {porcentaje(m.arriba, m.equipos)} ok
-                        </span>
-                      </span>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+          {/* Al final y empujado a la derecha: es salida, no destino. */}
+          <a href="/mapas" class="enlace text-2xs ml-auto no-underline">
+            todos los mapas →
+          </a>
         </div>
 
-        {/* 5 · Los que se cayeron más recientemente, con nombre y apellido. */}
-        {peores && peores.filas.length > 0 && (
-          <section class="tarjeta overflow-hidden" aria-labelledby="t-peores">
-            <header class="border-borde flex items-center justify-between gap-2 border-b px-3 py-2">
-              <h2 id="t-peores" class="text-sm font-semibold">Los últimos en caer</h2>
-              {peores.total > peores.filas.length && (
-                <a
-                  href="/dispositivos?estado=3"
-                  class="text-acento-txt text-2xs font-semibold no-underline hover:underline"
-                >
-                  Ver los {numero(peores.total)}
-                </a>
-              )}
-            </header>
-            <ul class="divide-borde divide-y">
-              {peores.filas.map((d) => (
-                <li>
-                  <a
-                    href={`/dispositivos/${d.id}`}
-                    class="hover:bg-panel-2 flex items-center gap-3 px-3 py-2 no-underline"
-                  >
-                    <Pildora estado={d.status} compacta />
-                    <span class="min-w-0 flex-1">
-                      <span class="block truncate text-sm font-medium">{d.nombre}</span>
-                      {d.direcciones.length > 0 && (
-                        <span class="text-tenue text-2xs block truncate font-mono">
-                          {d.direcciones.join(' · ')}
-                        </span>
-                      )}
-                    </span>
-                    <Antiguedad estado={d.status} desde={d.estado_desde} class="shrink-0" />
-                    <span class="text-tenue text-2xs cifra hidden shrink-0 sm:inline">
-                      {d.services_down}/{d.services_total} sondas
-                    </span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {/* 6 · Contexto. Deliberadamente al final y en gris. */}
-        <section aria-labelledby="t-inventario" class="tarjeta p-3">
-          <h2 id="t-inventario" class="text-tenue text-2xs mb-2 font-semibold tracking-wide uppercase">
-            Inventario
-          </h2>
-          <dl class="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
-            {[
-              ['Servicios monitoreados', resumen?.servicios.total ?? 0, 'sv-total'],
-              ['Servicios caídos', resumen?.servicios.caidos ?? 0, 'sv-caidos'],
-              ['Enlaces', resumen?.enlaces ?? 0, 'enlaces'],
-              ['Mapas', resumen?.mapas ?? 0, 'mapas'],
-            ].map(([t, v, clave]) => (
-              <div>
-                <dt class="text-tenue text-2xs">{t}</dt>
-                <dd class="cifra text-lg font-semibold tabular-nums" data-vivo={clave as string}>
-                  {numero(v as number)}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <VisorMapa
+          mapaId={mapa!.id}
+          nombre={mapa!.nombre}
+          elementos={elementos}
+          submapas={submapas}
+          fuera={fuera}
+          trafico={trafico}
+          editable={yo.puedeEditar}
+          movidos={movidos}
+          alcanceDias={alcance}
+          capa={capa}
+          ventanaH={ventana.horas}
+          ocultos={ocultos}
+        />
       </div>
     )
   }
