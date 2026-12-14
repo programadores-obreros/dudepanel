@@ -87,6 +87,34 @@ function habilitarMovimiento(visor: HTMLElement) {
 
   const estado = visor.querySelector<HTMLElement>('[data-estado-guardado]');
 
+  /**
+   * Dónde estaba cada nodo que llegó SIN posición manual, la primera vez que
+   * se lo tocó en esta visita. Es lo que permite deshacer de verdad: volver a
+   * ese punto es borrar la posición manual, no guardar otra encima.
+   *
+   * Se decide con lo que mandó el servidor (`data-movido`) y se lee UNA vez, al
+   * agarrar el nodo por primera vez: `guardar` pone ese mismo atributo después
+   * de cada guardado, así que más tarde ya no distingue nada.
+   */
+  const originales = new Map<number, [number, number]>();
+  const vistos = new Set<number>();
+
+  /** Los pedidos al servidor van de a uno, en orden. Ver `enFila`. */
+  let fila: Promise<void> = Promise.resolve();
+
+  /**
+   * 🔴 Guardar y borrar NO pueden cruzarse.
+   *
+   *    Deshacer puede mandar un DELETE mientras todavía viaja el POST del
+   *    movimiento que se está deshaciendo. Si el DELETE llega primero, el POST
+   *    vuelve a crear la fila y el nodo queda «movido» a un lugar que en
+   *    pantalla ya no ocupa. Encolados, llegan en el orden en que se pidieron.
+   */
+  function enFila(tarea: () => Promise<void>): Promise<void> {
+    fila = fila.then(tarea, tarea);
+    return fila;
+  }
+
   // ── Utilidades de coordenadas ─────────────────────────────────────────────
 
   /** Punto del evento en las unidades en las que están las coordenadas. */
@@ -143,7 +171,27 @@ function habilitarMovimiento(visor: HTMLElement) {
   function programarGuardado() {
     window.clearTimeout(temporizador);
     avisar('sin guardar', 'guardando');
-    temporizador = window.setTimeout(guardar, ESPERA_GUARDADO_MS);
+    temporizador = window.setTimeout(() => void enFila(guardar), ESPERA_GUARDADO_MS);
+  }
+
+  /** Borra la posición manual de un nodo: vuelve a mandar The Dude. */
+  async function olvidar(id: number) {
+    avisar('guardando…', 'guardando');
+    try {
+      const r = await fetch('/api/posiciones.json', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ids: [id] }),
+      });
+      if (!r.ok) throw new Error(`error ${r.status}`);
+      svg!.querySelector(`.nodo-mapa[data-id="${id}"]`)?.removeAttribute('data-movido');
+      avisar('deshecho · volvió a su lugar original', 'guardado');
+      window.setTimeout(() => {
+        if (pendientes.size === 0 && estado?.dataset.tono === 'guardado') avisar('', 'guardado');
+      }, 2500);
+    } catch (e) {
+      avisar(`no se pudo deshacer: ${(e as Error).message}`, 'error');
+    }
   }
 
   async function guardar() {
@@ -217,6 +265,10 @@ function habilitarMovimiento(visor: HTMLElement) {
   }
 
   function empezarArrastre(nodo: SVGGraphicsElement, id: number, ev: PointerEvent) {
+    if (!vistos.has(id)) {
+      vistos.add(id);
+      if (nodo.dataset.movido !== 'si') originales.set(id, posicionDe(nodo));
+    }
     arrastre = {
       nodo, id,
       inicio: posicionDe(nodo),
@@ -393,12 +445,39 @@ function habilitarMovimiento(visor: HTMLElement) {
 
   document.addEventListener('keydown', (ev) => {
     if (!(ev.key === 'z' && (ev.ctrlKey || ev.metaKey)) || ev.shiftKey) return;
+    // 🔴 Si la persona está escribiendo, Ctrl+Z es SUYO: deshace lo que tipeó.
+    //    El oyente está en `document`, así que sin esta guarda un Ctrl+Z en el
+    //    buscador —con algún nodo ya movido— devolvía un nodo a su lugar en vez
+    //    de borrar una letra, sin nada en pantalla que lo explicara.
+    const foco = ev.target;
+    if (
+      foco instanceof HTMLElement &&
+      (foco.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(foco.tagName))
+    ) {
+      return;
+    }
     const paso = historia.pop();
     if (!paso) return;
     ev.preventDefault();
     const nodo = svg.querySelector<SVGGraphicsElement>(`.nodo-mapa[data-id="${paso.id}"]`);
     if (!nodo) return;
     ubicar(nodo, paso.de[0], paso.de[1]);
+
+    // 🔴 Volver al punto donde lo tenía The Dude es BORRAR la posición manual.
+    //
+    //    Antes se guardaba otra igual a la original. En pantalla daba lo mismo,
+    //    pero el nodo quedaba «acomodado a mano» para siempre: sumaba en el
+    //    contador de «Volver al original» y dejaba de seguir a The Dude si
+    //    alguien lo movía allá.
+    const original = originales.get(paso.id);
+    if (original && original[0] === paso.de[0] && original[1] === paso.de[1]) {
+      pendientes.delete(paso.id);
+      window.clearTimeout(temporizador);
+      // Primero lo que hubiera pendiente de OTROS nodos, después el borrado.
+      void enFila(guardar);
+      void enFila(() => olvidar(paso.id));
+      return;
+    }
     pendientes.set(paso.id, { id: paso.id, x: paso.de[0] - OFFSET, y: paso.de[1] - OFFSET });
     programarGuardado();
   });

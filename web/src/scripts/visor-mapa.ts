@@ -200,6 +200,21 @@ function iniciar(visor: HTMLElement) {
   svg.addEventListener("pointermove", (ev) => {
     const previo = punteros.get(ev.pointerId);
     if (!previo) return;
+    // 🔴 Si hay un nodo «en la mano», el mapa se queda quieto.
+    //
+    //    Con el mouse esto no hacía falta: `mover-nodos` frena el `pointerdown`
+    //    y el puntero ni llega hasta acá. Con el dedo sí llega —el toque se deja
+    //    pasar a propósito, para poder pasear el mapa— y cuando vence la
+    //    pulsación larga quedaban los dos gestos vivos a la vez: se movía el
+    //    nodo y se movía el mapa debajo.
+    //
+    //    La posición se sigue anotando para que, al soltar el nodo, el paneo no
+    //    arranque con un salto del tamaño de todo lo que se movió el dedo.
+    if (visor.dataset.moviendoNodo === "si") {
+      punteros.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      pellizco = null;
+      return;
+    }
     const dx = ev.clientX - previo.x;
     const dy = ev.clientY - previo.y;
     // Recién acá se decide que esto es un arrastre y no un click.
@@ -429,6 +444,48 @@ function refrescoPeriodico(svg: SVGSVGElement, mapaId: string) {
     nodos.set(n.dataset.id!, n);
   }
 
+  /**
+   * 🔴 El resalte de «cayó en las últimas X horas» también tiene que seguir al
+   *    refresco, y no lo hacía.
+   *
+   *    `data-resalte` lo ponía sólo el servidor, al armar la página. Con el
+   *    filtro puesto, un equipo que se caía con la pestaña abierta cambiaba de
+   *    color pero quedaba SIN la marca — o sea atenuado al 18 % junto con todo
+   *    lo demás. El filtro existe exactamente para ver eso, y era lo único que
+   *    escondía. Al revés también: el que se recuperaba seguía resaltado.
+   *
+   *    Se repite acá la MISMA regla que en `VisorMapa.astro`: ni arriba (1) ni
+   *    parcial (2), con edad conocida y dentro de la ventana. La edad se lleva
+   *    sumando el tiempo que pasó desde que se supo: así un caído también sale
+   *    del resalte cuando la ventana lo deja atrás, sin recargar.
+   */
+  const ventanaS =
+    Number(svg.closest<HTMLElement>("[data-visor]")?.dataset.ventanaH) * 3600;
+  const edades = new Map<string, { edad: number; desde: number }>();
+  if (ventanaS > 0) {
+    for (const [id, n] of nodos) {
+      if (n.dataset.edad != null) {
+        edades.set(id, { edad: Number(n.dataset.edad), desde: performance.now() });
+      }
+    }
+  }
+
+  function actualizarResalte() {
+    if (!(ventanaS > 0)) return;
+    const ahora = performance.now();
+    for (const [id, n] of nodos) {
+      const e = edades.get(id);
+      const estado = Number(n.dataset.estado);
+      const entra =
+        e != null &&
+        estado !== 1 &&
+        estado !== 2 &&
+        e.edad + (ahora - e.desde) / 1000 <= ventanaS;
+      if (entra) n.dataset.resalte = "si";
+      else delete n.dataset.resalte;
+    }
+  }
+
   async function tick() {
     try {
       const r = await fetch(`/api/mapa/${encodeURIComponent(mapaId)}.json`, {
@@ -469,6 +526,7 @@ function refrescoPeriodico(svg: SVGSVGElement, mapaId: string) {
       if (estado === 1) delete nodo.dataset.antiguedad;
       else nodo.dataset.antiguedad = "reciente";
       nodo.dataset.edad = "0";
+      edades.set(id, { edad: 0, desde: performance.now() });
 
       // La etiqueta accesible tiene que seguir al color; si no, el lector de
       // pantalla anuncia un estado que ya no es. Se rearma de las partes en vez
@@ -490,6 +548,8 @@ function refrescoPeriodico(svg: SVGSVGElement, mapaId: string) {
       const b = nodos.get(linea.dataset.a ?? "")?.dataset.estado;
       linea.dataset.estado = String(peor(a, b));
     }
+
+    actualizarResalte();
   }
 
   document.addEventListener("visibilitychange", () => {

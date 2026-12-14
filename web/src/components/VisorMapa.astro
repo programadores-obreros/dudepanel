@@ -142,6 +142,12 @@ for (const e of elementos) {
   const f = fabricante(e.macs);
   if (f) marcaPorElemento.set(e.element_id, f.nombre);
 }
+// Cuáles llegan con una posición puesta a mano. El script de arrastre lo
+// necesita para deshacer bien: volver un nodo a donde lo dejó The Dude es
+// BORRAR su posición manual, no guardar otra igual a la original. Sin este
+// dato no puede distinguir los dos casos.
+const conPosicionManual = new Set(elementos.filter((e) => e.movido).map((e) => e.element_id));
+
 const tipoPorElemento = new Map<number, string>();
 for (const e of elementos) {
   if (e.tipo_nombre) tipoPorElemento.set(e.element_id, e.tipo_nombre);
@@ -185,6 +191,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
   data-mapa-id={mapaId}
   data-editable={editable ? 'si' : undefined}
   data-resaltando={ventanaH != null ? 'si' : undefined}
+  data-ventana-h={ventanaH ?? undefined}
   {...(editable ? { 'data-offset-nodo': String(TAMANIO_NODO / 2) } : {})}
 >
   {/* ── Controles ─────────────────────────────────────────────────────── */}
@@ -546,6 +553,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
                     : undefined
                 }
                 data-dev={n.deviceId ?? undefined}
+                data-movido={conPosicionManual.has(n.id) ? 'si' : undefined}
                 data-vida={n.vida ?? undefined}
                 href={n.href ?? undefined}
                 tabindex={n.href ? 0 : undefined}
