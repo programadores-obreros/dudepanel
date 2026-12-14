@@ -194,8 +194,17 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
   data-ventana-h={ventanaH ?? undefined}
   {...(editable ? { 'data-offset-nodo': String(TAMANIO_NODO / 2) } : {})}
 >
-  {/* ── Controles ─────────────────────────────────────────────────────── */}
-  <div class="pointer-events-none absolute top-2 right-2 z-10 flex flex-col items-end gap-2">
+  {/* ── Controles ───────────────────────────────────────────────────────
+      🔴 En pantalla angosta van ARRIBA del lienzo, no encima.
+
+         Flotando sobre el mapa andan bien en un monitor, donde ocupan una
+         esquina. En un teléfono de 375 px esa «esquina» es la mitad del
+         lienzo: tapaban nodos enteros —el switch del que cuelga todo el mapa,
+         en la prueba— y no había forma de correrlos. Un control que esconde lo
+         que controla es peor que no tenerlo.
+
+         Desde `sm` vuelven a flotar arriba a la derecha, como siempre. */}
+  <div class="border-borde flex flex-wrap items-center justify-end gap-2 border-b p-2 sm:pointer-events-none sm:absolute sm:top-2 sm:right-2 sm:z-10 sm:flex-col sm:flex-nowrap sm:items-end sm:border-b-0 sm:p-0">
     <div
       class="border-borde bg-panel/90 pointer-events-auto flex overflow-hidden rounded-lg border shadow-sm backdrop-blur"
       role="group"
@@ -231,12 +240,16 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
         apareciera, el endpoint contesta 403. */}
     {
       editable && (
-        <div class="pointer-events-auto flex flex-col items-end gap-1">
+        <div class="pointer-events-auto flex flex-row-reverse items-center gap-1 sm:flex-col sm:items-end">
           {/* 🔴 La pista NO es opcional. Mover exige Ctrl (o ⌘) a propósito,
               y un gesto con modificador que no está escrito en ningún lado es
               un gesto que nadie va a descubrir. Va acá arriba, siempre
               visible, y sólo para quien puede usarlo. */}
-          <p class="border-borde bg-panel/90 text-2xs text-tenue rounded border px-2 py-1 backdrop-blur">
+          {/* Cada pantalla lee SU gesto, y en el teléfono lo lee en el PIE.
+              Ahí no hay Ctrl, y además cada renglón de esta franja es un
+              renglón menos de mapa: en un teléfono bajo la pista se llevaba
+              40 px que el lienzo necesita. Ver «Mantené apretado» más abajo. */}
+          <p class="border-borde bg-panel/90 text-2xs text-tenue hidden rounded border px-2 py-1 backdrop-blur sm:block">
             <kbd class="border-borde bg-panel-2 text-texto rounded border px-1 font-sans">Ctrl</kbd>
             {' '}o{' '}
             <kbd class="border-borde bg-panel-2 text-texto rounded border px-1 font-sans">⌘</kbd>
@@ -255,7 +268,9 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
               class="border-borde bg-panel/90 hover:bg-panel-2 text-2xs cursor-pointer rounded border px-2 py-1 backdrop-blur transition-colors duration-150 disabled:opacity-50"
               title={`${movidos} ${movidos === 1 ? 'nodo tiene' : 'nodos tienen'} una posición puesta a mano. Esto los devuelve a la que trae The Dude.`}
             >
-              Volver al original · {movidos}
+              <span class="hidden sm:inline">Volver al original</span>
+              <span class="sm:hidden">Original</span>
+              {` · ${movidos}`}
             </button>
           )}
         </div>
@@ -342,7 +357,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
            quiere los números los tiene en la lista, a un clic. */}
     <nav
       aria-label="Resaltar los que se cayeron recién"
-      class="border-borde bg-panel/90 pointer-events-auto flex items-center gap-0.5 rounded-lg border p-0.5 backdrop-blur"
+      class="border-borde bg-panel/90 pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5 backdrop-blur"
     >
       <span class="text-tenue px-1.5 text-2xs">Cayó en</span>
       {VENTANAS.map((v) => {
@@ -364,6 +379,11 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
     </nav>
   </div>
 
+  {/* El lienzo y lo que flota SOBRE él comparten este recuadro, y sólo éste.
+      Antes «Referencia» y el aviso de elementos sin coordenadas se anclaban al
+      borde de abajo del visor entero —pie incluido— y quedaban encima del
+      texto del pie. Anclados acá, «abajo» es el borde del mapa. */}
+  <div class="relative flex min-h-[14rem] flex-1 flex-col sm:min-h-[24rem]">
   {/* ── Referencia de estados ─────────────────────────────────────────────
       No es decoración: es lo que permite leer el mapa sin depender del color.
       Cada estado tiene glifo, trazo y tono distintos. */}
@@ -435,7 +455,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
 
   {
     lienzo.sinPosicion > 0 && (
-      <p class="border-parcial/50 bg-parcial-bg text-parcial-txt text-2xs absolute bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-lg border px-2 py-1">
+      <p class="border-parcial/50 bg-parcial-bg text-parcial-txt text-2xs absolute right-2 bottom-2 z-10 max-w-[60%] rounded-lg border px-2 py-1 sm:right-auto sm:left-1/2 sm:max-w-none sm:-translate-x-1/2">
         {lienzo.sinPosicion} elemento{lienzo.sinPosicion === 1 ? '' : 's'} sin coordenadas, acomodado
         {lienzo.sinPosicion === 1 ? '' : 's'} abajo
       </p>
@@ -444,7 +464,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
 
   {/* ── El lienzo ──────────────────────────────────────────────────────── */}
   <svg
-    class="lienzo-mapa min-h-[24rem] flex-1"
+    class="lienzo-mapa min-h-[14rem] flex-1 sm:min-h-[24rem]"
     viewBox={vb}
     preserveAspectRatio="xMidYMid meet"
     role="group"
@@ -651,6 +671,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
       </g>
     </g>
   </svg>
+  </div>
 
   {/* ── Qué se dibujó y qué no ──────────────────────────────────────────────
       Declarar la diferencia no es un detalle: en Segmentos hay 308 enlaces y sólo
@@ -659,6 +680,7 @@ const destinos = enOtroMapa > 0 ? (fuera?.destinos ?? []) : [];
   <div class="border-borde text-2xs border-t">
     <p class="text-tenue flex flex-wrap items-center gap-x-4 gap-y-0.5 px-3 py-1.5">
       <span>Arrastrá para mover · rueda o pellizco para acercar</span>
+      {editable && <span class="sm:hidden">Mantené apretado un nodo para acomodarlo</span>}
       <span class="hidden lg:inline">Con el foco en el mapa: flechas mueven, + − acercan, 0 ajusta</span>
       <span class="ml-auto tabular-nums">
         {numero(lienzo.nodos.length)} nodos ·{' '}

@@ -474,6 +474,13 @@ function iniciar(tarjeta: HTMLElement, cuerpo: HTMLElement) {
       nodoTocado = null;
       if (!nodo?.dataset.dev) return;
 
+      // Si la pulsación larga ya «agarró» el nodo para acomodarlo, soltar es
+      // el final de ESE gesto y no un toque. Sin esto, mantener apretado y
+      // soltar casi sin moverse guardaba la posición y además abría la hoja.
+      // `mover-nodos` limpia la marca en su propio `pointerup`, que corre
+      // después de éste: acá todavía está puesta.
+      if (svg.closest<HTMLElement>('[data-visor]')?.dataset.moviendoNodo === 'si') return;
+
       // Si el dedo se movió, era un arrastre del mapa: no es un toque.
       if (toqueEn && Math.hypot(ev.clientX - toqueEn.x, ev.clientY - toqueEn.y) > UMBRAL_TOQUE) {
         return;
